@@ -10,10 +10,6 @@ const day=require("../day.js")
 const month=require("../month.js")
 const year=require("../year.js")
 
-const exchange_day=require("../js/exchange_day.js")
-const exchange_month=require("../js/exchange_month.js")
-const exchange_year=require("../js/exchange_year.js")
-
 // Compare to ~12 significant figures rather than exactly, so a refactor that
 // reorders the floating point maths (e.g. value*tx/fx vs value*(tx/fx)) does
 // not fail, while any real change in rate still does. The type check gives a
@@ -51,14 +47,14 @@ test("days without their own rate use the last known daily rate",function()
 
 test("day falls back to month when a currency has no daily data yet",function()
 {
-	assert.equal(exchange_day.by_date(1,"USD","TRL","2000-06-15"),undefined)
+	assert.equal(day.tables.day.by_date(1,"USD","TRL","2000-06-15"),undefined)
 	near(day.by_date(1,"USD","TRL","2000-06-15"),0.6158698)
 })
 
 test("month falls back to year when a currency has no monthly data",function()
 {
-	assert.equal(exchange_day.by_date(1,"USD","HTG","2010-06-15"),undefined)
-	assert.equal(exchange_month.by_date(1,"USD","HTG","2010-06"),undefined)
+	assert.equal(day.tables.day.by_date(1,"USD","HTG","2010-06-15"),undefined)
+	assert.equal(day.tables.month.by_date(1,"USD","HTG","2010-06"),undefined)
 	near(day.by_date(1,"USD","HTG","2010-06-15"),39.05557)
 })
 
@@ -69,10 +65,10 @@ test("dates before a currency's first rate use its oldest known yearly rate",fun
 	near(day.by_date(100,"GBP","USD","1930"),oldest)
 	near(day.by_date(100,"GBP","USD","1930-01-01"),oldest)
 	// inside the data range, but before GBP has a rate
-	assert.equal(exchange_year.by_date(100,"GBP","USD","1940"),undefined)
+	assert.equal(day.tables.year.by_date(100,"GBP","USD","1940"),undefined)
 	near(day.by_date(100,"GBP","USD","1940"),oldest)
 	// the first year with a rate gives the same value without the fallback
-	near(exchange_year.by_date(100,"GBP","USD","1957"),oldest)
+	near(day.tables.year.by_date(100,"GBP","USD","1957"),oldest)
 })
 
 test("dates after the data and a missing date use the latest values",function()

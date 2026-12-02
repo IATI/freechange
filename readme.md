@@ -80,6 +80,27 @@ size.
 	var freechange = require("freechange/year")
 
 
+## Using your own data
+
+You can also build a converter from your own copy of the `usd_to_xxx`
+data instead of the bundled files. It has the same `by_date` function.
+
+From a directory holding `usd_to_xxx_by_day.json`,
+`usd_to_xxx_by_month.json` and `usd_to_xxx_by_year.json` (Node only):
+
+	var { from_dir } = require("freechange/from_dir")
+
+	var freechange = from_dir("/path/to/data")           // day, month and year
+	var freechange = from_dir("/path/to/data", "month")  // month and year only
+
+From data already loaded, for example in a browser bundle. `year` is
+required and `day` and `month` are optional:
+
+	var { create } = require("freechange/create")
+
+	var freechange = create({ month: month_data, year: year_data })
+
+
 ## Sources
 
 When it comes to sourcing the data we use ( in order of preference )
