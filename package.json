@@ -17,9 +17,7 @@
   },
   "directories": {},
   "dependencies": {
-    "csv-parser": "3"
-  },
-  "devDependencies": {
+    "csv-parser": "3",
     "entities": "6",
     "json-stable-stringify": "1",
     "minimist": "1",
