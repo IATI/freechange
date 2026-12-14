@@ -4,6 +4,8 @@
 
 var cmd=exports;
 
+const path=require("path")
+
 var ls=function(a) { console.log(util.inspect(a,{depth:null})); }
 
 
@@ -17,8 +19,17 @@ cmd.run=async function(argv)
 {
 	if( argv._[0]=="download" )
 	{
-		await require("./download.js").all()
-		await require("./csv.js").all()
+		if( argv.dir==="" )
+		{
+			throw new Error("freechange: --dir needs a folder")
+		}
+		let dir=argv.dir ? path.resolve(argv.dir) : undefined
+		await require("./download.js").all(dir)
+		// the package's own csv/ is tracked in git, so keep it in step with json/
+		if( argv.csv || !dir )
+		{
+			await require("./csv.js").all(dir)
+		}
 		return
 	}
 	if( argv._[0]=="exchange" )
@@ -32,10 +43,19 @@ cmd.run=async function(argv)
 	// help text
 	console.log(
 `
->	freechange download
+>	freechange download [--dir folder] [--csv]
 
-Fetch remote files and update cached data this should be run daily to
-keep the json files uptodate.
+Fetch remote files and update the cached data. Run it regularly to keep
+the rates up to date. Each source is fetched back at least to the start
+of last year, so running it weekly, or at least every few months, misses
+no dates.
+
+	--dir	The folder holding the data. It must already exist. Its files
+		are the starting point, and the new files are written back to
+		it. Any data files it lacks are first copied from the package's
+		own json/ folder. Without --dir, the package's own json/ and
+		csv/ folders are updated.
+	--csv	Also write CSV copies of the usd_to_xxx files into --dir.
 
 >	freechange exchange 1.0 GBP USD 2000-01-01
 
@@ -48,7 +68,19 @@ ommited the date will default to today and the cuurencies to USD.
 // if global.argv is set then we are inside another command so do nothing
 if(!global.argv)
 {
-	global.argv=require('minimist')(process.argv.slice(2))
+	global.argv=require('minimist')(process.argv.slice(2),{ string:["dir"], boolean:["csv"] })
 	cmd.parse(global.argv)
-	cmd.run(global.argv)
+	cmd.run(global.argv).catch(function(e)
+	{
+		// freechange's own errors explain themselves, so show others in full
+		if( e.message.startsWith("freechange:") )
+		{
+			console.error(e.message)
+		}
+		else
+		{
+			console.error(e)
+		}
+		process.exitCode=1
+	})
 }

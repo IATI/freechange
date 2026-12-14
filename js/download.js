@@ -4,6 +4,7 @@
 let download=exports;
 
 const fs=require('fs')
+const path=require('path')
 const util=require('util')
 const ls=function(a) { console.log(util.inspect(a,{depth:null})) }
 
@@ -14,11 +15,11 @@ const httpsAgent = new https.Agent({ /* rejectUnauthorized: false, secureProtoco
 const sslhax = function(){ return { agent:httpsAgent, signal:AbortSignal.timeout(60000), } }
 
 const csvparser      = require('csv-parser')
-const json_stringify = require('json-stable-stringify')
 
 const xml = require("sax-parser")
 
 const jml = require('./jml.js')
+const data_files=require('./data_files.js')
 
 const csvparse=async function(data,opts)
 {
@@ -39,6 +40,26 @@ const csvparse=async function(data,opts)
 }
 
 var parseDumber=function(s) { return parseFloat( (s||"").split(",").join("") ); }
+
+// the package's own json/ folder, used when no folder is given
+download.default_dir=path.join(__dirname,"..","json")
+
+// Every data file the download steps read or write. A folder that lacks some
+// of them is filled from the package's own copies before downloading, because
+// the sources only serve recent data (IMF from January of last year) or are
+// no longer downloaded at all (oecd.json), so their history would be lost.
+download.data_filenames=[
+	"cfiati.json",
+	"currency_names.json",
+	"fred.json",
+	"imf.json",
+	"oecd.json",
+	"oecd_year.json",
+	"usd_to_xxx_by_day.json",
+	"usd_to_xxx_by_month.json",
+	"usd_to_xxx_by_year.json",
+]
+
 
 download.currency=
 {
@@ -104,24 +125,39 @@ download.currency=
 for( let n in download.currency ) { download.currency[n].iso=n }
 
 
-download.all=async function()
+// dir is the folder holding the source and usd_to_xxx files. It must exist:
+// its files are the starting point, and the new files are written back to it.
+// Files it lacks are first copied from the package's own json/.
+download.all=async function(dir)
 {
-	await download.cfiati()
+	dir=dir||download.default_dir
+	if( !fs.statSync(dir,{throwIfNoEntry:false})?.isDirectory() )
+	{
+		throw new Error(`freechange: download folder ${dir} is not an existing folder`)
+	}
 
-	await download.names()
+	let copied=data_files.copy_missing(dir,download.default_dir,download.data_filenames)
+	for( let name of copied )
+	{
+		console.log("Copied "+name+" from the package's own data")
+	}
 
-	await download.imf()
-	await download.fred()
-	await download.oecd()
+	await download.cfiati(dir)
 
-	await download.usd_day()
-	await download.usd_month()
-	await download.usd_year()
+	await download.names(dir)
+
+	await download.imf(dir)
+	await download.fred(dir)
+	await download.oecd(dir)
+
+	await download.usd_day(dir)
+	await download.usd_month(dir)
+	await download.usd_year(dir)
 
 }
 
 
-download.cfiati=async function()
+download.cfiati=async function(dir)
 {
 
 	console.log("Downloading CFIATI base data")
@@ -152,17 +188,13 @@ download.cfiati=async function()
 	}
 
 
-	let filename=__dirname+"/../json/cfiati.json"
-	let old={}
-	try{ old=JSON.parse( fs.readFileSync(filename,{encoding:"utf8"}) ) }catch(e){}
-	for(let n in old){ if( (!dump[n]) ) { dump[n] = old[n] } } // include old data
-	fs.writeFileSync(filename,json_stringify(dump,{ space: ' ' })+"\n");
+	data_files.update_json(path.join(dir,"cfiati.json"),dump,data_files.merge_by_date)
 
 }
 
 
 
-download.names=async function()
+download.names=async function(dir)
 {
 
 	console.log("Downloading Currency Names")
@@ -217,16 +249,12 @@ download.names=async function()
 	parse(data1.trim())
 	parse(data3.trim())
 
-	let filename=__dirname+"/../json/currency_names.json"
-	let old={}
-	try{ old=JSON.parse( fs.readFileSync(filename,{encoding:"utf8"}) ) }catch(e){}
-	for(let n in old){ if( (!dump[n]) ) { dump[n] = old[n] } } // include old data
-	fs.writeFileSync(filename,json_stringify(dump,{ space: ' ' })+"\n");
+	data_files.update_json(path.join(dir,"currency_names.json"),dump,data_files.merge_by_date)
 
 }
 
 
-download.imf=async function()
+download.imf=async function(dir)
 {
 
 	let xes_low={};
@@ -299,17 +327,13 @@ download.imf=async function()
 		}
 	}
 
-	let filename=__dirname+"/../json/imf.json"
-	let old={}
-	try{ old=JSON.parse( fs.readFileSync(filename,{encoding:"utf8"}) ) }catch(e){}
-	for(let n in old){ if( (!dump[n]) ) { dump[n] = old[n] } } // include old data
-	fs.writeFileSync(filename,json_stringify(dump,{ space: ' ' })+"\n");
+	data_files.update_json(path.join(dir,"imf.json"),dump,data_files.merge_by_date)
 
 }
 
 
 
-download.oecd=async function()
+download.oecd=async function(dir)
 {
 	let dump={}
 
@@ -369,25 +393,12 @@ download.oecd=async function()
 		})
 	}
 
-	let filename=__dirname+"/../json/oecd_year.json"
-	let old={}
-	try{ old=JSON.parse( fs.readFileSync(filename,{encoding:"utf8"}) ) }catch(e){}
-	for(let n in old){  // include old data
-		if( (!dump[n]) ) { dump[n] = old[n] }
-		else // maybe partial download fail
-		{
-			for(let a in old[n] ) // check each part
-			{
-				if( (!dump[n][a]) ) { dump[n][a] = old[n][a] }
-			}
-		}
-	}
-	fs.writeFileSync(filename,json_stringify(dump,{ space: ' ' })+"\n");
+	data_files.update_json(path.join(dir,"oecd_year.json"),dump,data_files.merge_by_currency)
 
 }
 
 
-download.fred=async function()
+download.fred=async function(dir)
 {
 
 	let dump={}
@@ -418,35 +429,19 @@ download.fred=async function()
 		}
 	}
 
-	let filename=__dirname+"/../json/fred.json"
-	let old={}
-	try{ old=JSON.parse( fs.readFileSync(filename,{encoding:"utf8"}) ) }catch(e){}
-	for(let n in old){
-		if( (!dump[n]) ) { dump[n] = old[n] } // include old full data
-		for( let na in old[n] )
-		{
-			if( !dump[n][na] )
-			{
-				dump[n][na]=old[n][na] // include partial data
-			}
-		}
-	}
-	fs.writeFileSync(filename,json_stringify(dump,{ space: ' ' })+"\n");
+	data_files.update_json(path.join(dir,"fred.json"),dump,data_files.merge_by_currency)
 
 
 }
 
 
-download.usd_day=async function()
+download.usd_day=async function(dir)
 {
-	let cfiati={}
-	try{ cfiati=JSON.parse( fs.readFileSync(__dirname+"/../json/cfiati.json",{encoding:"utf8"}) ) }catch(e){}
+	let cfiati=data_files.read_json(path.join(dir,"cfiati.json"))
 
-	let fred={}
-	try{ fred=JSON.parse( fs.readFileSync(__dirname+"/../json/fred.json",{encoding:"utf8"}) ) }catch(e){}
+	let fred=data_files.read_json(path.join(dir,"fred.json"))
 
-	let imf={}
-	try{ imf=JSON.parse( fs.readFileSync(__dirname+"/../json/imf.json",{encoding:"utf8"}) ) }catch(e){}
+	let imf=data_files.read_json(path.join(dir,"imf.json"))
 
 	let dump={}
 
@@ -510,22 +505,16 @@ download.usd_day=async function()
 
 console.log("updating usd_to_xxx_by_day")
 
-	let filename=__dirname+"/../json/usd_to_xxx_by_day.json"
-	let old={}
-	try{ old=JSON.parse( fs.readFileSync(filename,{encoding:"utf8"}) ) }catch(e){}
-	for(let n in old){ if( (!dump[n]) ) { dump[n] = old[n] } } // include old data
-	fs.writeFileSync(filename,json_stringify(dump,{ space: ' ' })+"\n");
+	data_files.update_json(path.join(dir,"usd_to_xxx_by_day.json"),dump,data_files.merge_by_date)
 
 }
 
 
-download.usd_month=async function()
+download.usd_month=async function(dir)
 {
-	let oecd={}
-	try{ oecd=JSON.parse( fs.readFileSync(__dirname+"/../json/oecd.json",{encoding:"utf8"}) ) }catch(e){}
+	let oecd=data_files.read_json(path.join(dir,"oecd.json"))
 
-	let day={}
-	try{ day=JSON.parse( fs.readFileSync(__dirname+"/../json/usd_to_xxx_by_day.json",{encoding:"utf8"}) ) }catch(e){}
+	let day=data_files.read_json(path.join(dir,"usd_to_xxx_by_day.json"))
 
 	let dump={}
 
@@ -586,19 +575,14 @@ download.usd_month=async function()
 
 console.log("updating usd_to_xxx_by_month")
 
-	let filename=__dirname+"/../json/usd_to_xxx_by_month.json"
-	let old={}
-	try{ old=JSON.parse( fs.readFileSync(filename,{encoding:"utf8"}) ) }catch(e){}
-	for(let n in old){ if( (!dump[n]) ) { dump[n] = old[n] } } // include old data
-	fs.writeFileSync(filename,json_stringify(dump,{ space: ' ' })+"\n");
+	data_files.update_json(path.join(dir,"usd_to_xxx_by_month.json"),dump,data_files.merge_by_date)
 
 }
 
 
-download.usd_year=async function()
+download.usd_year=async function(dir)
 {
-	let month={}
-	try{ month=JSON.parse( fs.readFileSync(__dirname+"/../json/usd_to_xxx_by_month.json",{encoding:"utf8"}) ) }catch(e){}
+	let month=data_files.read_json(path.join(dir,"usd_to_xxx_by_month.json"))
 
 	let dump={}
 
@@ -658,10 +642,6 @@ download.usd_year=async function()
 
 console.log("updating usd_to_xxx_by_year")
 
-	let filename=__dirname+"/../json/usd_to_xxx_by_year.json"
-	let old={}
-	try{ old=JSON.parse( fs.readFileSync(filename,{encoding:"utf8"}) ) }catch(e){}
-	for(let n in old){ if( (!dump[n]) ) { dump[n] = old[n] } } // include old data
-	fs.writeFileSync(filename,json_stringify(dump,{ space: ' ' })+"\n");
+	data_files.update_json(path.join(dir,"usd_to_xxx_by_year.json"),dump,data_files.merge_by_date)
 
 }

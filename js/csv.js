@@ -4,28 +4,32 @@
 var csv=exports;
 
 const fs=require('fs')
+const path=require('path')
 const util=require('util')
+const data_files=require('./data_files.js')
 const ls=function(a) { console.log(util.inspect(a,{depth:null})) }
 
-csv.all=async function()
+// dir holds the usd_to_xxx JSON files, and the CSV files are written next to
+// them. With no dir, the package's json/ is read and its csv/ is written.
+csv.all=async function(dir)
 {
+	let json_dir=dir||path.join(__dirname,"..","json")
+	let csv_dir=dir||path.join(__dirname,"..","csv")
 
-	csv.writefile( "usd_to_xxx_by_day" , JSON.parse( fs.readFileSync(__dirname+"/../json/usd_to_xxx_by_day.json",{encoding:"utf8"}) ) )
-
-	csv.writefile( "usd_to_xxx_by_month" , JSON.parse( fs.readFileSync(__dirname+"/../json/usd_to_xxx_by_month.json",{encoding:"utf8"}) ) )
-
-	csv.writefile( "usd_to_xxx_by_year" , JSON.parse( fs.readFileSync(__dirname+"/../json/usd_to_xxx_by_year.json",{encoding:"utf8"}) ) )
-
+	for( let name of ["usd_to_xxx_by_day","usd_to_xxx_by_month","usd_to_xxx_by_year"] )
+	{
+		csv.writefile( name , JSON.parse( fs.readFileSync(path.join(json_dir,name+".json"),{encoding:"utf8"}) ) , csv_dir )
+	}
 }
 
 
 
 // write the csv versions of the json data to disk
 
-csv.writefile=function(name,data)
+csv.writefile=function(name,data,dir)
 {
-	let filename=__dirname+"/../csv/"+name+".csv"
-	let fp=fs.openSync(filename,"w")
+	let filename=path.join(dir,name+".csv")
+	let parts=[]
 
 	let names_used={}
 
@@ -45,12 +49,12 @@ csv.writefile=function(name,data)
 	}
 	names.sort()
 
-	fs.writeSync(fp,"DATE");
+	parts.push("DATE")
 	for( let name of names)
 	{
-		fs.writeSync(fp,","+name);
+		parts.push(","+name)
 	}
-	fs.writeSync(fp,"\n");
+	parts.push("\n")
 
 	for( let date in data)
 	{
@@ -71,8 +75,8 @@ csv.writefile=function(name,data)
 			}
 		}
 
-		fs.writeSync(fp,s+"\n");
+		parts.push(s+"\n")
 	}
 
-	fs.closeSync(fp)
+	data_files.write_atomic(filename,parts.join(""))
 }

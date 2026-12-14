@@ -32,4 +32,10 @@ exports.idx_to_date=function(idx)
 	return yyyy+"-"+mm
 }
 
-require("./exchange_data.js").build(exports,require('../json/usd_to_xxx_by_month.json'))
+// build a lookup table for this resolution from usd_to_xxx_by_month data
+exports.build=function(rawdata)
+{
+	let table={ date_to_idx:exports.date_to_idx, idx_to_date:exports.idx_to_date }
+	require("./exchange_data.js").build(table,rawdata)
+	return table
+}
