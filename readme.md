@@ -10,7 +10,7 @@ created by xriss and contributors, copied on 2026-10-05 from commit dafc9cb88f59
 
 ### Installation and usage
 
-	npm install freechange
+	npm install github:IATI/freechange#v2.0.0
 
 
 This will include a few meg of historical json, so be warned we are
