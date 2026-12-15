@@ -9,10 +9,114 @@ const util=require('util')
 const ls=function(a) { console.log(util.inspect(a,{depth:null})) }
 
 
-const { default: fetch } = require('node-fetch-cjs')
+const { default: fetch, FetchError, AbortError } = require('node-fetch-cjs')
 const https = require('https');
 const httpsAgent = new https.Agent({ /* rejectUnauthorized: false, secureProtocol:"TLS_method", */ secureOptions:262144 });
 const sslhax = function(){ return { agent:httpsAgent, signal:AbortSignal.timeout(60000), } }
+
+// every request goes through download.fetch, so tests can replace the network
+download.fetch=fetch
+
+// How long to wait before each retry of a request that may succeed if tried
+// again. Two retries, so a single blip doesn't fail a source.
+download.retry_delays_ms=[5000,30000]
+
+let wait=function(ms)
+{
+	return new Promise(function(resolve){ setTimeout(resolve,ms) })
+}
+
+// Thrown by fetch_text when a request fails, after any retries.
+class RequestFailedError extends Error {}
+download.RequestFailedError=RequestFailedError
+
+// Fetch url and return the body as text. Throws RequestFailedError if the
+// source answers with an HTTP error status, or the connection fails or times
+// out, after retrying the ones that may be temporary: timeouts, failed
+// connections, 5xx and 429.
+download.fetch_text=async function(url)
+{
+	for( let attempt=0 ; true ; attempt++ )
+	{
+		let error
+		let may_be_temporary
+		try
+		{
+			let res=await download.fetch(url,sslhax())
+			if( res.ok )
+			{
+				return await res.text()
+			}
+			error=new RequestFailedError(`freechange: ${url} answered HTTP ${res.status}`)
+			may_be_temporary=( res.status>=500 || res.status==429 )
+		}
+		catch(e)
+		{
+			// a timeout or a failed connection, including while reading the body
+			if( !( e instanceof FetchError || e instanceof AbortError ) )
+			{
+				throw e
+			}
+			error=new RequestFailedError(`freechange: ${url} failed: ${e.message}`,{ cause:e })
+			may_be_temporary=true
+		}
+
+		if( !may_be_temporary || attempt>=download.retry_delays_ms.length )
+		{
+			throw error
+		}
+		let delay_ms=download.retry_delays_ms[attempt]
+		console.log(`${error.message} (retrying in ${delay_ms/1000} seconds)`)
+		await wait(delay_ms)
+	}
+}
+
+// Throw if a source gave nothing. A source that stops working often still
+// answers 200, with an error page or a changed format, which parses to nothing.
+let require_some=function(dump,message)
+{
+	if( Object.keys(dump).length==0 )
+	{
+		throw new Error(`freechange: ${message}`)
+	}
+}
+
+// For a source that makes one request per currency or month, which are
+// independent: fetch url, or log the failure, add url to failed_urls and
+// return undefined, so the caller skips it and carries on with the rest.
+let fetch_text_or_skip=async function(url,failed_urls)
+{
+	try
+	{
+		return await download.fetch_text(url)
+	}
+	catch(e)
+	{
+		if( !( e instanceof RequestFailedError ) )
+		{
+			throw e
+		}
+		console.error(`${e.message} (skipping it)`)
+		failed_urls.push(url)
+		return undefined
+	}
+}
+
+// End a source that uses fetch_text_or_skip. Writes what the requests that
+// worked gave, then throws if any request failed, so the source is still
+// reported. Writes nothing if there are no rates at all.
+let finish_requests=function(source,filename,dump,merge,failed_urls,request_count)
+{
+	if( Object.keys(dump).length>0 )
+	{
+		data_files.update_json(filename,dump,merge)
+	}
+	if( failed_urls.length>0 )
+	{
+		throw new Error(`freechange: ${source}: ${failed_urls.length} of ${request_count} requests failed: ${failed_urls.join(", ")}`)
+	}
+	require_some(dump,`${source} gave no rates`)
+}
 
 const csvparser      = require('csv-parser')
 
@@ -128,6 +232,10 @@ for( let n in download.currency ) { download.currency[n].iso=n }
 // dir is the folder holding the source and usd_to_xxx files. It must exist:
 // its files are the starting point, and the new files are written back to it.
 // Files it lacks are first copied from the package's own json/.
+// A source that fails is reported and skipped, and keeps its old data, so one
+// broken source doesn't stop the others updating. FRED and IMF skip only their
+// failed requests, but still count as failed. Returns the names of the sources
+// that failed; the caller decides how to report them.
 download.all=async function(dir)
 {
 	dir=dir||download.default_dir
@@ -142,18 +250,33 @@ download.all=async function(dir)
 		console.log("Copied "+name+" from the package's own data")
 	}
 
-	await download.cfiati(dir)
-
-	await download.names(dir)
-
-	await download.imf(dir)
-	await download.fred(dir)
-	await download.oecd(dir)
+	let failed=[]
+	for( let source of ["cfiati","names","imf","fred","oecd"] )
+	{
+		try
+		{
+			await download[source](dir)
+		}
+		catch(e)
+		{
+			// freechange's own errors explain themselves, so show others in full
+			if( e.message.startsWith("freechange:") )
+			{
+				console.error(`${e.message} (skipping ${source})`)
+			}
+			else
+			{
+				console.error(`freechange: ${source} failed (skipping it):`,e)
+			}
+			failed.push(source)
+		}
+	}
 
 	await download.usd_day(dir)
 	await download.usd_month(dir)
 	await download.usd_year(dir)
 
+	return failed
 }
 
 
@@ -163,7 +286,7 @@ download.cfiati=async function(dir)
 	console.log("Downloading CFIATI base data")
 
 	let url="https://raw.githubusercontent.com/codeforIATI/imf-exchangerates/gh-pages/imf_exchangerates.csv"
-	let data = await fetch(url,sslhax()).then(res => res.text())
+	let data = await download.fetch_text(url)
 	let lines = await csvparse( data , { separator: ',' } )
 
 
@@ -188,6 +311,7 @@ download.cfiati=async function(dir)
 	}
 
 
+	require_some(dump,"cfiati gave no rates")
 	data_files.update_json(path.join(dir,"cfiati.json"),dump,data_files.merge_by_date)
 
 }
@@ -200,10 +324,10 @@ download.names=async function(dir)
 	console.log("Downloading Currency Names")
 
 	let url1="https://www.six-group.com/dam/download/financial-information/data-center/iso-currrency/lists/list-one.xml" // active currencies
-	let data1 = await fetch(url1,sslhax()).then(res => res.text())
+	let data1 = await download.fetch_text(url1)
 
 	let url3="https://www.six-group.com/dam/download/financial-information/data-center/iso-currrency/lists/list-three.xml" // old currencies
-	let data3 = await fetch(url3,sslhax()).then(res => res.text())
+	let data3 = await download.fetch_text(url3)
 
 
 
@@ -239,7 +363,7 @@ download.names=async function(dir)
 				}
 			});
 			cb.onError(function(msg) {
-				util.log('<ERROR>'+JSON.stringify(msg)+"</ERROR>");
+				console.error('<ERROR>'+JSON.stringify(msg)+"</ERROR>");
 			});
 		});
 
@@ -249,6 +373,7 @@ download.names=async function(dir)
 	parse(data1.trim())
 	parse(data3.trim())
 
+	require_some(dump,"names gave no currency names")
 	data_files.update_json(path.join(dir,"currency_names.json"),dump,data_files.merge_by_date)
 
 }
@@ -268,6 +393,8 @@ download.imf=async function(dir)
 	}
 
 	let dump={}
+	let failed_urls=[]
+	let request_count=0
 
 	var this_year=(new Date()).getYear()+1900; // get this year
 	for(let year=this_year-1;year<=this_year;year++ )
@@ -279,7 +406,12 @@ download.imf=async function(dir)
 			console.log("Downloading Daily IMF data for "+year+"-"+month0)
 
 			let url="https://www.imf.org/external/np/fin/data/rms_mth.aspx?SelectDate="+year+"-"+month0+"-01&reportType=CVSDR&tsvflag=Y"
-			let data = await fetch(url,sslhax()).then(res => res.text())
+			request_count++
+			let data = await fetch_text_or_skip(url,failed_urls)
+			if( data===undefined )
+			{
+				continue
+			}
 			let lines = await csvparse( data , { separator: '\t' , headers: false } )
 
 			let dates=[]
@@ -327,7 +459,7 @@ download.imf=async function(dir)
 		}
 	}
 
-	data_files.update_json(path.join(dir,"imf.json"),dump,data_files.merge_by_date)
+	finish_requests("imf",path.join(dir,"imf.json"),dump,data_files.merge_by_date,failed_urls,request_count)
 
 }
 
@@ -340,9 +472,16 @@ download.oecd=async function(dir)
 	console.log("Downloading yearly OECD data")
 
 	let url="https://sdmx.oecd.org/public/rest/data/OECD.SDD.NAD,DSD_NAAG@DF_NAAG_IX,/A..EXC_A.XDC_USD."
-	let data = await fetch(url,sslhax()).then(res => res.text())
+	let data = await download.fetch_text(url)
 	let tree
-	try{ tree=jml.from_xml(data) }catch(e){ console.log(data) ; console.log(e) } // ignore parse errors
+	try
+	{
+		tree=jml.from_xml(data)
+	}
+	catch(e)
+	{
+		throw new Error(`freechange: cannot parse the OECD response: ${e.message}`,{ cause:e })
+	}
 
 	if(tree)
 	{
@@ -393,6 +532,7 @@ download.oecd=async function(dir)
 		})
 	}
 
+	require_some(dump,"oecd gave no rates")
 	data_files.update_json(path.join(dir,"oecd_year.json"),dump,data_files.merge_by_currency)
 
 }
@@ -402,6 +542,8 @@ download.fred=async function(dir)
 {
 
 	let dump={}
+	let failed_urls=[]
+	let request_count=0
 	for( let n in download.currency )
 	{
 		let v=download.currency[n]
@@ -412,7 +554,12 @@ download.fred=async function(dir)
 			console.log("Downloading Daily FRED data for "+cid)
 
 			let url="https://fred.stlouisfed.org/graph/fredgraph.csv?id=DEX"+cid
-			let data = await fetch(url,sslhax()).then(res => res.text())
+			request_count++
+			let data = await fetch_text_or_skip(url,failed_urls)
+			if( data===undefined )
+			{
+				continue
+			}
 			let lines = await csvparse( data )
 
 			for( line of lines )
@@ -429,7 +576,7 @@ download.fred=async function(dir)
 		}
 	}
 
-	data_files.update_json(path.join(dir,"fred.json"),dump,data_files.merge_by_currency)
+	finish_requests("fred",path.join(dir,"fred.json"),dump,data_files.merge_by_currency,failed_urls,request_count)
 
 
 }
