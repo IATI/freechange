@@ -24,11 +24,15 @@ cmd.run=async function(argv)
 			throw new Error("freechange: --dir needs a folder")
 		}
 		let dir=argv.dir ? path.resolve(argv.dir) : undefined
-		await require("./download.js").all(dir)
+		let failed=await require("./download.js").all(dir)
 		// the package's own csv/ is tracked in git, so keep it in step with json/
 		if( argv.csv || !dir )
 		{
 			await require("./csv.js").all(dir)
+		}
+		if( failed.length>0 )
+		{
+			throw new Error(`freechange: some sources failed (see above): ${failed.join(", ")}`)
 		}
 		return
 	}
@@ -49,6 +53,11 @@ Fetch remote files and update the cached data. Run it regularly to keep
 the rates up to date. Each source is fetched back at least to the start
 of last year, so running it weekly, or at least every few months, misses
 no dates.
+
+A source that fails is skipped and keeps its old data, while the other
+sources still update. FRED and IMF make one request per currency or
+month, so for them only the failed requests are skipped. The failed
+sources are listed at the end, and the command exits with 1.
 
 	--dir	The folder holding the data. It must already exist. Its files
 		are the starting point, and the new files are written back to
